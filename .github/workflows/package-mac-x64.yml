@@ -1,0 +1,55 @@
+name: Package Desktop · macOS x64 (unsigned)
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: 打包源码的 tag 或分支
+        type: string
+        default: dsh-v0.2.1-rc.2
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.source_ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check packaging configuration and toolchain
+        run: pnpm run package:desktop:mac:x64:unsigned --check
+      - name: Build unsigned DMG
+        run: pnpm run package:desktop:mac:x64:unsigned
+      - name: Retain packaging diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-package-logs
+          include-hidden-files: true
+          path: apps/desktop/.desktop-build/packaging-runs/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain DMG
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-x64-unsigned-dmg
+          path: apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts/*.dmg
+          if-no-files-found: error
+          retention-days: 14
