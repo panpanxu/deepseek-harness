@@ -1,0 +1,207 @@
+name: Package Desktop · macOS Intel (macOS 13+ Unsigned)
+
+on:
+  push:
+    branches:
+      - build/macos-intel-13
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub-hosted macOS runner (macos-15-intel is native x86_64 with 14 GB RAM; macos-15 uses Rosetta 2)'
+        type: choice
+        options:
+          - macos-15-intel
+          - macos-15
+        default: macos-15-intel
+        required: true
+      build_version:
+        description: 'Optional override build version (leave empty to use package.json version)'
+        type: string
+        default: ''
+        required: false
+      skip_disk_cleanup:
+        description: 'Skip removing unused preinstalled SDKs before building'
+        type: boolean
+        default: false
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-intel-13-unsigned-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-mac-x64:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      DSH_TELEMETRY_DISABLED: '1'
+      NODE_OPTIONS: --max-old-space-size=8192
+    steps:
+      - name: Check initial disk space and runner architecture
+        run: |
+          uname -a
+          df -h
+
+      - name: Free disk space on GitHub-hosted macOS runner
+        if: ${{ !inputs.skip_disk_cleanup }}
+        run: |
+          ACTIVE_DEV="$(xcode-select -p)"
+          ACTIVE_APP="$(cd "${ACTIVE_DEV}/../.." && pwd -P)"
+          echo "Keeping active Xcode: ${ACTIVE_APP}"
+          sudo rm -rf /Users/runner/Library/Android /usr/local/share/dotnet /opt/homebrew/Caskroom || true
+          for app in /Applications/Xcode*.app; do
+            [[ -e "$app" ]] || continue
+            [[ -L "$app" ]] && continue
+            REAL_APP="$(cd "$app" && pwd -P)"
+            if [[ "$REAL_APP" != "$ACTIVE_APP" ]]; then
+              echo "Removing unused Xcode bundle: $app"
+              sudo rm -rf "$app" || true
+            fi
+          done
+          df -h
+
+      - name: Ensure x86_64 execution is available
+        run: |
+          if [[ "$(uname -m)" != "x86_64" ]]; then
+            if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+              softwareupdate --install-rosetta --agree-to-license
+            fi
+            arch -x86_64 /usr/bin/true
+          fi
+          xcode-select -p
+          xcrun swift --version
+          clang++ --version
+
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v5.0.0
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '^24.22.3'
+
+      - name: Install locked workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify CUA animator builds for x86_64 macOS 13
+        run: |
+          SCRATCH="${{ runner.temp }}/cua-animator-check"
+          xcrun swift build \
+            --package-path packages/computer-use/cua-animations/native \
+            --scratch-path "$SCRATCH" \
+            --configuration release \
+            --product dsh-cua-animator \
+            --arch x86_64
+          BIN="$SCRATCH/release/dsh-cua-animator"
+          lipo -archs "$BIN" | grep -qx 'x86_64'
+          MINOS="$(otool -l "$BIN" | awk '/cmd LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')"
+          echo "dsh-cua-animator minos: ${MINOS}"
+          node -e '
+            const [maj] = process.argv[1].split(".").map(Number);
+            if (!Number.isFinite(maj) || maj > 13) throw new Error(`Expected minos <= 13.x, got ${process.argv[1]}`);
+          ' "$MINOS"
+          rm -rf "$SCRATCH"
+
+      - name: Preflight unsigned mac-x64 packaging
+        env:
+          BUILD_VERSION_INPUT: ${{ inputs.build_version }}
+        run: |
+          args=(--check)
+          if [[ -n "$BUILD_VERSION_INPUT" ]]; then
+            args+=(--build-version "$BUILD_VERSION_INPUT")
+          fi
+          pnpm run package:desktop:mac:x64:unsigned "${args[@]}"
+
+      - name: Build unsigned Intel macOS DMG
+        env:
+          BUILD_VERSION_INPUT: ${{ inputs.build_version }}
+        run: |
+          args=()
+          if [[ -n "$BUILD_VERSION_INPUT" ]]; then
+            args+=(--build-version "$BUILD_VERSION_INPUT")
+          fi
+          pnpm run package:desktop:mac:x64:unsigned "${args[@]}"
+
+      - name: Verify Intel x86_64 and macOS 13 compatibility of packaged artifacts
+        id: artifact
+        run: |
+          OUT_DIR="apps/desktop/.desktop-build/targets/mac-x64/unsigned-artifacts"
+          APP_PATH="${OUT_DIR}/mac/DeepSeek Harness.app"
+          DMG_PATH="$(find "$OUT_DIR" -maxdepth 1 -name 'deepseek-harness-*-mac-x64-unsigned.dmg' | head -n 1)"
+          if [[ -z "$DMG_PATH" || ! -f "$DMG_PATH" ]]; then
+            echo "Missing unsigned mac-x64 DMG in ${OUT_DIR}" >&2
+            ls -la "$OUT_DIR" || true
+            exit 1
+          fi
+
+          MIN_SYS="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "${APP_PATH}/Contents/Info.plist")"
+          echo "App LSMinimumSystemVersion: ${MIN_SYS}"
+          node -e '
+            const [maj] = process.argv[1].split(".").map(Number);
+            if (!Number.isFinite(maj) || maj > 13) throw new Error(`App LSMinimumSystemVersion > 13: ${process.argv[1]}`);
+          ' "$MIN_SYS"
+
+          check_macho() {
+            local file="$1"
+            [[ -f "$file" ]] || return 0
+            local archs minos
+            archs="$(lipo -archs "$file")"
+            minos="$(otool -l "$file" | awk '/cmd LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')"
+            echo "Verified ${file}: archs=${archs}, minos=${minos:-legacy}"
+            echo "$archs" | grep -qw 'x86_64'
+            if [[ -n "$minos" ]]; then
+              node -e '
+                const [maj] = process.argv[1].split(".").map(Number);
+                if (!Number.isFinite(maj) || maj > 13) throw new Error(`Binary ${process.argv[2]} minos > 13: ${process.argv[1]}`);
+              ' "$minos" "$file"
+            fi
+          }
+
+          check_macho "${APP_PATH}/Contents/MacOS/DeepSeek Harness"
+          check_macho "${APP_PATH}/Contents/Resources/runtime/cli/link-entry"
+          check_macho "${APP_PATH}/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-animations/native/bin/darwin-x64/dsh-cua-animator"
+          for addon in "${APP_PATH}"/Contents/Resources/app.asar.unpacked/lib/native/darwin-x64/*.node; do
+            check_macho "$addon"
+          done
+
+          DMG_NAME="$(basename "$DMG_PATH")"
+          (cd "$OUT_DIR" && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+          cat "${DMG_PATH}.sha256"
+          ls -lh "$DMG_PATH"
+
+          echo "dmg_path=${DMG_PATH}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${DMG_NAME%.dmg}" >> "$GITHUB_OUTPUT"
+          echo "sha_path=${DMG_PATH}.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Intel macOS 13 DMG artifact
+        if: ${{ steps.artifact.outcome == 'success' }}
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ${{ steps.artifact.outputs.artifact_name }}
+          path: |
+            ${{ steps.artifact.outputs.dmg_path }}
+            ${{ steps.artifact.outputs.sha_path }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload packaging diagnostics
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: macos-intel-13-packaging-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: apps/desktop/.desktop-build/packaging-runs/
+          retention-days: 7
+          if-no-files-found: warn

@@ -60,7 +60,7 @@ import QuartzCore
     private var entries: [UInt32: Entry] = [:]
     private var expiry: (deadline: ContinuousClock.Instant, task: Task<Void, Never>)?
     private var dragMonitor: Any?
-    private var followLink: CADisplayLink?
+    private var followStop: (@MainActor () -> Void)?
     private var followUntil = ContinuousClock.now
     private var pending = false
     private var reducedMotion = false
@@ -130,16 +130,24 @@ import QuartzCore
     // Interactive resize can deliver move notifications in batches. Sample only during a geometry burst.
     private func follow(_ view: NSView) {
         followUntil = .now.advanced(by: .milliseconds(100))
-        guard followLink == nil else { return }
-        let link = view.displayLink(target: self, selector: #selector(followFrame))
-        link.add(to: .main, forMode: .common)
-        followLink = link
+        guard followStop == nil else { return }
+        if #available(macOS 14.0, *) {
+            let link = view.displayLink(target: self, selector: #selector(followFrame))
+            link.add(to: .main, forMode: .common)
+            followStop = { link.invalidate() }
+        } else {
+            let timer = Timer(
+                timeInterval: 1.0 / 60.0, target: self, selector: #selector(followFrame),
+                userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            followStop = { timer.invalidate() }
+        }
     }
 
     @objc private func followFrame() {
         if ContinuousClock.now >= followUntil {
-            followLink?.invalidate()
-            followLink = nil
+            followStop?()
+            followStop = nil
         } else {
             invalidate()
         }
@@ -290,8 +298,8 @@ import QuartzCore
         server.observe([])
         expiry?.task.cancel()
         expiry = nil
-        followLink?.invalidate()
-        followLink = nil
+        followStop?()
+        followStop = nil
         if let dragMonitor {
             NSEvent.removeMonitor(dragMonitor)
             self.dragMonitor = nil

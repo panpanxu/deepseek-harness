@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "DSHCUAAnimator",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v13)],
     products: [.executable(name: "dsh-cua-animator", targets: ["CuaAnimator"])],
     targets: [
         .executableTarget(name: "CuaAnimator", path: "macos"),
