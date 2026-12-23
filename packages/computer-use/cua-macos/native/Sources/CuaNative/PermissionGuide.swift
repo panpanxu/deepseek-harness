@@ -85,27 +85,53 @@ enum PermissionGuidePlacement {
     let windowID: CGWindowID
     private(set) var isDragging = false
     private let align: () -> Void
-    private var link: CADisplayLink?
+    private var setClockPaused: (@MainActor (Bool) -> Void)?
+    private var isClockPaused: (@MainActor () -> Bool)?
+    private var stopClock: (@MainActor () -> Void)?
+    private var fallbackTimer: Timer?
     private var monitor: Any?
 
     init(windowID: CGWindowID, panel: NSPanel, align: @escaping () -> Void) {
         self.windowID = windowID
         self.align = align
         super.init()
-        let link = panel.displayLink(target: self, selector: #selector(displayFrame))
-        link.isPaused = true
-        link.add(to: .main, forMode: .common)
-        self.link = link
+        if #available(macOS 14.0, *) {
+            let link = panel.displayLink(target: self, selector: #selector(displayFrame))
+            link.isPaused = true
+            link.add(to: .main, forMode: .common)
+            setClockPaused = { link.isPaused = $0 }
+            isClockPaused = { link.isPaused }
+            stopClock = { link.invalidate() }
+        } else {
+            setClockPaused = { [weak self] paused in
+                guard let self else { return }
+                if paused {
+                    self.fallbackTimer?.invalidate()
+                    self.fallbackTimer = nil
+                } else if self.fallbackTimer == nil {
+                    let timer = Timer(
+                        timeInterval: 1.0 / 60.0, target: self, selector: #selector(self.displayFrame),
+                        userInfo: nil, repeats: true)
+                    RunLoop.main.add(timer, forMode: .common)
+                    self.fallbackTimer = timer
+                }
+            }
+            isClockPaused = { [weak self] in self?.fallbackTimer == nil }
+            stopClock = { [weak self] in
+                self?.fallbackTimer?.invalidate()
+                self?.fallbackTimer = nil
+            }
+        }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp]) { [weak self] event in
             self?.receive(event.type, windowNumber: event.windowNumber)
         }
     }
 
     func receive(_ type: NSEvent.EventType, windowNumber: Int) {
-        guard let link else { return }
+        guard let setClockPaused else { return }
         if type == .leftMouseDragged && windowNumber == Int(windowID) {
             isDragging = true
-            link.isPaused = false
+            setClockPaused(false)
         } else if type == .leftMouseUp {
             finishDrag()
         }
@@ -114,21 +140,23 @@ enum PermissionGuidePlacement {
     func finishDrag() {
         guard isDragging else { return }
         isDragging = false
-        link?.isPaused = true
+        setClockPaused?(true)
         align()
     }
 
     @objc func displayFrame() {
-        guard let link, !link.isPaused else { return }
-        link.isPaused = true
+        guard let isClockPaused, !isClockPaused() else { return }
+        setClockPaused?(true)
         align()
     }
 
     func invalidate() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        link?.invalidate()
-        link = nil
+        stopClock?()
+        setClockPaused = nil
+        isClockPaused = nil
+        stopClock = nil
         isDragging = false
     }
 }

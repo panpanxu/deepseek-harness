@@ -94,8 +94,20 @@ jobs:
       - name: Install locked workspace dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Verify CUA animator builds for x86_64 macOS 13
+      - name: Build and verify CUA helper and animator for x86_64 macOS 13
         run: |
+          check_minos_13() {
+            local bin="$1"
+            lipo -archs "$bin" | grep -qx 'x86_64'
+            local minos
+            minos="$(otool -l "$bin" | awk '/cmd LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')"
+            echo "${bin}: archs=x86_64, minos=${minos}"
+            node -e '
+              const [maj] = process.argv[1].split(".").map(Number);
+              if (!Number.isFinite(maj) || maj > 13) throw new Error(`Expected minos <= 13.x for ${process.argv[2]}, got ${process.argv[1]}`);
+            ' "$minos" "$bin"
+          }
+
           SCRATCH="${{ runner.temp }}/cua-animator-check"
           xcrun swift build \
             --package-path packages/computer-use/cua-animations/native \
@@ -103,15 +115,29 @@ jobs:
             --configuration release \
             --product dsh-cua-animator \
             --arch x86_64
-          BIN="$SCRATCH/release/dsh-cua-animator"
-          lipo -archs "$BIN" | grep -qx 'x86_64'
-          MINOS="$(otool -l "$BIN" | awk '/cmd LC_BUILD_VERSION/{f=1} f && /minos/{print $2; exit}')"
-          echo "dsh-cua-animator minos: ${MINOS}"
+          check_minos_13 "$SCRATCH/release/dsh-cua-animator"
+          rm -rf "$SCRATCH"
+
+          HELPER_OUT="packages/computer-use/cua-macos/native/bin/darwin-x64"
+          rm -rf "$HELPER_OUT"
+          xcrun python3 packages/computer-use/cua-macos/native/build_app.py \
+            --arch x86_64 \
+            --scratch-path "${{ runner.temp }}/cua-helper-x64" \
+            --output-directory "$HELPER_OUT" \
+            --variant release \
+            --identity -
+          rm -rf "${{ runner.temp }}/cua-helper-x64"
+
+          BUNDLE="$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).bundle)" "$HELPER_OUT/current.json")"
+          HELPER_APP="${HELPER_OUT}/${BUNDLE}/DSH Computer Use.app"
+          HELPER_MIN_SYS="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "${HELPER_APP}/Contents/Info.plist")"
+          echo "DSH Computer Use.app LSMinimumSystemVersion: ${HELPER_MIN_SYS}"
           node -e '
             const [maj] = process.argv[1].split(".").map(Number);
-            if (!Number.isFinite(maj) || maj > 13) throw new Error(`Expected minos <= 13.x, got ${process.argv[1]}`);
-          ' "$MINOS"
-          rm -rf "$SCRATCH"
+            if (!Number.isFinite(maj) || maj > 13) throw new Error(`Helper LSMinimumSystemVersion > 13: ${process.argv[1]}`);
+          ' "$HELPER_MIN_SYS"
+          check_minos_13 "${HELPER_APP}/Contents/MacOS/dsh-cua-native"
+          check_minos_13 "${HELPER_APP}/Contents/Helpers/dsh-app-cast-helper"
 
       - name: Preflight unsigned mac-x64 packaging
         env:
@@ -171,6 +197,21 @@ jobs:
           check_macho "${APP_PATH}/Contents/MacOS/DeepSeek Harness"
           check_macho "${APP_PATH}/Contents/Resources/runtime/cli/link-entry"
           check_macho "${APP_PATH}/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-animations/native/bin/darwin-x64/dsh-cua-animator"
+          CUA_BIN_DIR="${APP_PATH}/Contents/Resources/app.asar.unpacked/dsh/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/darwin-x64"
+          if [[ ! -f "${CUA_BIN_DIR}/current.json" ]]; then
+            echo "Missing packaged CUA helper receipt at ${CUA_BIN_DIR}/current.json" >&2
+            exit 1
+          fi
+          CUA_BUNDLE="$(node -e "console.log(JSON.parse(require('node:fs').readFileSync(process.argv[1],'utf8')).bundle)" "${CUA_BIN_DIR}/current.json")"
+          CUA_HELPER_APP="${CUA_BIN_DIR}/${CUA_BUNDLE}/DSH Computer Use.app"
+          CUA_MIN_SYS="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "${CUA_HELPER_APP}/Contents/Info.plist")"
+          echo "Packaged DSH Computer Use.app LSMinimumSystemVersion: ${CUA_MIN_SYS}"
+          node -e '
+            const [maj] = process.argv[1].split(".").map(Number);
+            if (!Number.isFinite(maj) || maj > 13) throw new Error(`Packaged CUA helper LSMinimumSystemVersion > 13: ${process.argv[1]}`);
+          ' "$CUA_MIN_SYS"
+          check_macho "${CUA_HELPER_APP}/Contents/MacOS/dsh-cua-native"
+          check_macho "${CUA_HELPER_APP}/Contents/Helpers/dsh-app-cast-helper"
           for addon in "${APP_PATH}"/Contents/Resources/app.asar.unpacked/lib/native/darwin-x64/*.node; do
             check_macho "$addon"
           done

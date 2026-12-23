@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import ScreenCaptureKit
 import CoreMedia
 import CoreVideo
@@ -61,6 +62,25 @@ final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     private var needsResize = false
     private var revision: UInt64 = 0
 
+    private static func screenBackingScale(for windowFrame: CGRect) -> Double {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return 1.0 }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return 1.0 }
+        var bestArea: CGFloat = 0
+        var bestDisplay = CGMainDisplayID()
+        for display in displays.prefix(Int(count)) {
+            let intersection = CGDisplayBounds(display).intersection(windowFrame)
+            let area = intersection.isNull ? 0 : intersection.width * intersection.height
+            if area > bestArea {
+                bestArea = area
+                bestDisplay = display
+            }
+        }
+        guard let mode = CGDisplayCopyDisplayMode(bestDisplay), mode.width > 0 else { return 1.0 }
+        return max(1.0, Double(mode.pixelWidth) / Double(mode.width))
+    }
+
     init(selected: SelectedWindow, resizeSettleMs: UInt32, frameRate: Double, cast: String, output: JSONOutput,
          ended: @escaping (String, String?) -> Void) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -77,7 +97,11 @@ final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         self.metalQueue = queue
         self.reportedSize = selected.window.frame.size
         self.windowSize = selected.window.frame.size
-        self.pixelScale = max(1, Double(selected.filter.pointPixelScale))
+        if #available(macOS 14.0, *) {
+            self.pixelScale = max(1, Double(selected.filter.pointPixelScale))
+        } else {
+            self.pixelScale = Self.screenBackingScale(for: selected.window.frame)
+        }
         super.init()
     }
 
@@ -133,8 +157,10 @@ final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
         configuration.width = width
         configuration.height = height
         configuration.scalesToFit = true
-        configuration.preservesAspectRatio = false
-        configuration.ignoreShadowsSingleWindow = true
+        if #available(macOS 14.0, *) {
+            configuration.preservesAspectRatio = false
+            configuration.ignoreShadowsSingleWindow = true
+        }
         if #available(macOS 14.2, *) { configuration.includeChildWindows = includeChildWindows(for: selected.window.windowID) }
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.minimumFrameInterval = CMTime(seconds: 1 / frameRate, preferredTimescale: 1_000_000_000)
@@ -396,7 +422,13 @@ final class CaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @uncheck
     }
 
     private func updateWindowSize(_ info: [SCStreamFrameInfo: Any]) {
-        guard let rectValue = info[.screenRect] as? [String: Any],
+        let rawRect: [String: Any]?
+        if #available(macOS 13.1, *) {
+            rawRect = info[.screenRect] as? [String: Any]
+        } else {
+            rawRect = info[.contentRect] as? [String: Any]
+        }
+        guard let rectValue = rawRect,
               let rect = CGRect(dictionaryRepresentation: rectValue as CFDictionary), rect.width.isFinite, rect.height.isFinite,
               rect.width > 0, rect.height > 0 else { return }
         let scale = (info[.scaleFactor] as? NSNumber)?.doubleValue ?? pixelScale

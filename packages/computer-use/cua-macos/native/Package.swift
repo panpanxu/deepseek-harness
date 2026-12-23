@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "DSHCUANative",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v13)],
     products: [.executable(name: "dsh-cua-native", targets: ["CuaNative"])],
     targets: [
         .executableTarget(name: "CuaNative"),
