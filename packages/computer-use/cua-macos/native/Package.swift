@@ -9,5 +9,5 @@ let package = Package(
         .executableTarget(name: "CuaNative"),
         .testTarget(name: "CuaNativeTests", dependencies: ["CuaNative"], path: "tests/swift"),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v5]
 )
