@@ -3,16 +3,6 @@ import Foundation
 import Dispatch
 import ApplicationServices
 
-final class NativeSerialExecutor: SerialExecutor {
-    private let queue = DispatchQueue(label: "dsh.cua.ax")
-    func enqueue(_ job: consuming ExecutorJob) {
-        let unowned = UnownedJob(job)
-        let executor = asUnownedSerialExecutor()
-        queue.async { unowned.runSynchronously(on: executor) }
-    }
-    func checkIsolated() { dispatchPrecondition(condition: .onQueue(queue)) }
-}
-
 struct SnapshotScope: Hashable { let appHandle: String; let windowID: UInt32? }
 struct NativeSnapshot {
     let id: String
@@ -84,8 +74,6 @@ struct KeyboardActivity: Sendable {
 enum DriverOutcome: Sendable { case result(JSONValue), capture(CaptureTarget), foreground(ForegroundPlan), launch(ApplicationLaunch), paste(PastePlan), mouseMove(WindowRoute, WindowPoint), systemButtonDown(WindowRoute, CGMouseButton) }
 
 actor AXWorker {
-    nonisolated let executor = NativeSerialExecutor()
-    nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
     private let namespace = UUID().uuidString
     private var generation: UInt64 = 0
     private var targets: [String: ApplicationTarget] = [:]
@@ -245,7 +233,7 @@ actor AXWorker {
 
     /// What an operation resolved before it acts: where it acts in its window, the window whose bounds place the
     /// events it posts when that differs from the window of its position, and the step that acts.
-    private struct ResolvedOperation {
+    private struct ResolvedOperation: @unchecked Sendable {
         var pointer: PointerSource = .none
         var route: WindowRoute?
         let perform: () async throws -> DriverOutcome

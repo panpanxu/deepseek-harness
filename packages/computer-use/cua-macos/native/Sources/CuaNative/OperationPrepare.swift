@@ -66,7 +66,7 @@ struct PointerTarget: Sendable {
     /// and only while the request has time to wait. Other requests can act during that wait, so after it `verify`
     /// refuses an operation whose request was cancelled or whose window changed, and `resolve` runs again and makes
     /// every check again. `perform` acts on the operation resolved last.
-    static func execute<Operation, Outcome>(
+    static func execute<Operation: Sendable, Outcome: Sendable>(
         sendPrepare: Send?, deadline: ContinuousClock.Instant,
         now: () -> ContinuousClock.Instant = { .now }, isolation: isolated (any Actor)? = #isolation,
         resolve: () async throws -> Operation, target: (Operation) throws -> PointerTarget?,
@@ -91,7 +91,7 @@ struct PointerTarget: Sendable {
 
     /// Runs an operation that has no position and nothing more to resolve: a request that asked for it sends its
     /// `prepare` frame, and `perform` acts without waiting.
-    static func execute<Outcome>(sendPrepare: Send?, isolation: isolated (any Actor)? = #isolation,
+    static func execute<Outcome: Sendable>(sendPrepare: Send?, isolation: isolated (any Actor)? = #isolation,
                                  perform: () async throws -> Outcome) async throws -> Outcome {
         try await execute(sendPrepare: sendPrepare, deadline: .now, isolation: isolation,
                           resolve: {}, target: { _ in nil }, verify: { _ in }, perform: { _ in try await perform() })

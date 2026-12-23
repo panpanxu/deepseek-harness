@@ -382,7 +382,7 @@ private final class WindowRestoration {
         }
     }
 
-    private func withCleanup<T>(on worker: isolated AXWorker, _ body: () async throws -> T) async throws -> T {
+    private func withCleanup<T: Sendable>(on worker: isolated AXWorker, _ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch {

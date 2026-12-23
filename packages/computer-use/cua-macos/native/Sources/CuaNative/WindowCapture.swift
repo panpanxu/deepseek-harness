@@ -2,7 +2,7 @@
 import Foundation
 import ScreenCaptureKit
 import CoreGraphics
-import CoreImage
+@preconcurrency import CoreImage
 import CoreMedia
 import CoreVideo
 import ImageIO
@@ -225,7 +225,6 @@ final class WindowCapture: @unchecked Sendable {
 
 private final class LegacyStreamCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private static let queue = DispatchQueue(label: "dsh.cua.capture.legacy")
-    private static let ciContext = CIContext(options: nil)
     private let lock = NSLock()
     private let isCancelled: @Sendable () -> Bool
     private var completion: (@Sendable (CGImage?, (any Error)?) -> Void)?
@@ -282,7 +281,7 @@ private final class LegacyStreamCapture: NSObject, SCStreamOutput, SCStreamDeleg
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0 else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
-        let cgImage = Self.ciContext.createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: width, height: height))
+        let cgImage = CIContext(options: nil).createCGImage(ciImage, from: CGRect(x: 0, y: 0, width: width, height: height))
         finish(image: cgImage, error: cgImage == nil ? NativeFailure(code: "NATIVE_ERROR", message: "Could not convert captured frame to image") : nil)
     }
 
